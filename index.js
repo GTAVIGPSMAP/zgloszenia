@@ -1,4 +1,4 @@
-// Zgłoszenia kierowców (Cloudflare Worker + baza D1). Nie zapisuje tras; urządzenie i adres IP zna tylko jako skróty z losową solą, skrót IP przez godzinę (do limitu) i osobny przy każdym zgłoszeniu (jeden głos na sieć).
+// Zgłoszenia kierowców i przejazdy na żywo (Cloudflare Worker + baza D1). Nie zapisuje tras; urządzenie i adres IP zna tylko jako skróty z losową solą, skrót IP przez godzinę (do limitu) i osobny przy każdym zgłoszeniu (jeden głos na sieć).
 // Powiązanie: DB (D1). Zmienna ORIGINS: adresy aplikacji po przecinku. Tabele i sól powstają same.
 const H=36e5;
 export const TTL={police:H,accident:1.5*H,jam:.75*H,hazard:H,shoulder:.5*H,works:72*H,pothole:336*H,closure:6*H};
@@ -13,6 +13,7 @@ const TABLES=[
   'CREATE TABLE IF NOT EXISTS hits (who TEXT NOT NULL, t INTEGER NOT NULL)','CREATE INDEX IF NOT EXISTS hits_who ON hits (who, t)',
   'CREATE TABLE IF NOT EXISTS authors (id TEXT PRIMARY KEY, who TEXT NOT NULL, t INTEGER NOT NULL)','CREATE INDEX IF NOT EXISTS authors_who ON authors (who, t)',
   'CREATE TABLE IF NOT EXISTS trust (who TEXT PRIMARY KEY, good INTEGER NOT NULL DEFAULT 0, bad INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS rides (id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT, lon REAL, lat REAL, heading INTEGER, eta INTEGER, left_m INTEGER, t0 INTEGER NOT NULL, t INTEGER NOT NULL, state TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)'];
 const ready=new WeakMap(); // sól dla danej bazy, przygotowana raz na uruchomienie
 function setup(db){
@@ -40,6 +41,30 @@ async function refuse(db,who,r,now){
 }
 const remove=(db,id)=>db.batch(['reports','votes','authors'].map(t=>db.prepare(`DELETE FROM ${t} WHERE id=?`).bind(id)));
 const mark=(db,who,col,now)=>db.prepare(`INSERT INTO trust (who,${col},t) VALUES (?,1,?) ON CONFLICT(who) DO UPDATE SET ${col}=${col}+1,t=excluded.t`).bind(who,now).run();
+
+/* ---------- przejazd na żywo ---------- */
+// Tylko ostatnie położenie. W bazie jest skrót tajnego identyfikatora z linku, więc sama baza nie wystarczy, żeby kogoś śledzić.
+const RIDE_MAX=12*H,RIDE_QUIET=3*H,HEX=/^[0-9a-f]{32}$/;
+async function rideGet(db,salt,id,now){
+  const r=await db.prepare('SELECT name,lon,lat,heading,eta,left_m,t,t0,state FROM rides WHERE id=?').bind(await hash(id,salt+'jazda')).first();
+  if(!r||now-r.t0>RIDE_MAX||now-r.t>RIDE_QUIET)return null;
+  return r.state==='go'?{state:'go',name:r.name,ll:[r.lon,r.lat],heading:r.heading,eta:r.eta,left:r.left_m,t:r.t}:{state:r.state,t:r.t};
+}
+async function rideSet(db,salt,b,now,free){
+  if(!HEX.test(b?.id||'')||!HEX.test(b?.key||''))return [400,{error:'złe dane'}];
+  const id=await hash(b.id,salt+'jazda'),key=await hash(b.key,salt+'klucz'),r=await db.prepare('SELECT key,t,state FROM rides WHERE id=?').bind(id).first();
+  if(r&&r.key!==key)return [403,{error:'zły klucz'}];
+  if(b.action==='end'){if(r)await db.prepare("UPDATE rides SET state=?,name=NULL,lon=NULL,lat=NULL,heading=NULL,eta=NULL,left_m=NULL,t=? WHERE id=?").bind(b.arrived?'arrived':'ended',now,id).run();return [200,{ok:true}]}
+  const lon=+b.lon,lat=+b.lat,num=(v,max)=>Number.isFinite(v)&&v>=0&&v<=max?Math.round(v):null;
+  if(!(lon>=-180&&lon<=180&&lat>=-90&&lat<=90)||b.lon===null||b.lat===null)return [400,{error:'złe dane'}];
+  if(b.action==='start'){
+    if(r)return [200,{ok:true}];if(!await free())return [429,{error:'za dużo udostępnień naraz'}];
+    await db.batch([db.prepare("INSERT INTO rides (id,key,name,lon,lat,heading,eta,left_m,t0,t,state) VALUES (?,?,?,?,?,?,?,?,?,?,'go')").bind(id,key,String(b.name||'').slice(0,60),lon,lat,num(b.heading,360),num(b.eta,1e14),num(b.left,5e6),now,now),db.prepare('DELETE FROM rides WHERE t<? OR t0<?').bind(now-RIDE_QUIET,now-RIDE_MAX)]);return [201,{ok:true}];
+  }
+  if(b.action!=='pos')return [400,{error:'złe dane'}];if(!r||r.state!=='go')return [404,{error:'przejazd zakończony'}];
+  if(now-r.t>=5000)await db.prepare('UPDATE rides SET lon=?,lat=?,heading=?,eta=?,left_m=?,t=? WHERE id=?').bind(lon,lat,num(b.heading,360),num(b.eta,1e14),num(b.left,5e6),now,id).run();
+  return [200,{ok:true}];
+}
 
 /* ---------- panel moderacji ---------- */
 const PANEL=`<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Zgłoszenia</title>
@@ -87,6 +112,8 @@ export default {async fetch(req,env){
       const {results}=await env.DB.prepare(`SELECT id,type,lon,lat,heading,t,until,yes,no FROM reports WHERE cell IN (${keys.map(()=>'?').join(',')}) AND until>? AND NOT (no>=2 AND no>yes) ORDER BY t DESC LIMIT 400`).bind(...keys,now).all();
       return send(200,{reports:results.map(({lon,lat,...r})=>({...r,ll:[lon,lat]}))},{'Cache-Control':'public, max-age=20'});
     }
+    const ride=path.match(/^\/j\/([0-9a-f]{32})$/);if(req.method==='GET'&&ride){const r=await rideGet(env.DB,salt,ride[1],now);return r?send(200,r):send(404,{error:'przejazd zakończony'})}
+    if(req.method==='POST'&&path==='/j'){let b;try{b=JSON.parse((await req.text()).slice(0,1000))}catch(e){return send(400,{error:'złe dane'})}return send(...await rideSet(env.DB,salt,b,now,()=>allowed(env.DB,'jazda'+(req.headers.get('CF-Connecting-IP')||'?'),salt,now)))}
     if(req.method!=='POST')return send(404,{error:'nie ma takiego adresu'});
     if(!await allowed(env.DB,req.headers.get('CF-Connecting-IP')||'?',salt,now))return send(429,{error:'za dużo zgłoszeń, spróbuj za chwilę'});
     let b;try{b=JSON.parse((await req.text()).slice(0,1000))}catch(e){return send(400,{error:'złe dane'})}

@@ -17,6 +17,10 @@ Serwer sam:
 - liczy jeden głos z urządzenia i jeden z sieci,
 - odrzuca zgłoszenia z miejsc zbyt odległych, by zdążyć dojechać.
 
+## Przejazd na żywo
+
+Kierowca może wysłać link do swojego przejazdu. Serwer trzyma tylko ostatnie położenie, nazwę celu i godzinę przyjazdu. Czyści je po dojechaniu albo zakończeniu, a wpis bez zmian przez 3 godziny przestaje być widoczny i jest usuwany przy następnym udostępnieniu. Najdłużej 12 godzin.
+
 ## Dane
 
 Rodzaj, miejsce i kierunek zgłoszenia, skrót identyfikatora urządzenia, skróty adresu IP (na godzinę do limitu, osobny przy zgłoszeniu do liczenia głosów). Zgłoszenia i głosy są usuwane dobę po wygaśnięciu, przy następnym nowym zgłoszeniu.
