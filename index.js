@@ -66,6 +66,28 @@ async function rideSet(db,salt,b,now,free){
   return [200,{ok:true}];
 }
 
+/* ---------- maksymalne ceny paliw ---------- */
+// Źródło: komunikaty Ministerstwa Energii (gov.pl, tekst na licencji CC BY-SA 4.0). To górna granica, stacje mogą sprzedawać taniej.
+const GOV='https://www.gov.pl',MONTHS=['stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia'];
+const plain=h=>h.replace(/<(script|style)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/g,' ').replace(/&oacute;/g,'ó').replace(/&ndash;|&#8211;/g,'–').replace(/\s+/g,' ');
+/** Linki do komunikatów o cenach, najnowsze pierwsze. */
+export const fuelLinks=html=>[...new Set([...html.matchAll(/href="((?:https:\/\/www\.gov\.pl)?\/web\/energia\/[^"#?]*maksymaln[^"#?]*paliw[^"#?]*)"/g)].map(m=>m[1].replace(GOV,'')))].slice(0,5);
+/** {pb95,pb98,on,since} albo null, gdy tekst wygląda inaczej, niż się spodziewamy. */
+export function fuelFrom(html){
+  const t=plain(html),n=x=>{const m=x.exec(t);const v=m?+m[1].replace(',','.'):0;return v>3&&v<15?v:0},d=/obowiązując\w*(?: w (?:dniach|okresie))?(?: od)?\s+(\d{1,2})(?:\s*(?:[-–]|do)\s*\d{1,2})?\s+([a-ząćęłńóśźż]+)(?:\s+(20\d\d))?/i.exec(t);
+  const o={pb95:n(/benzyn\S*\s+(?:Pb\s*)?95\D{0,14}?(\d{1,2},\d{2})/i),pb98:n(/benzyn\S*\s+(?:Pb\s*)?98\D{0,14}?(\d{1,2},\d{2})/i),on:n(/ole\S+\s+napędow\S*\D{0,14}?(\d{1,2},\d{2})/i)},m=d?MONTHS.indexOf(d[2].toLowerCase()):-1;
+  const y=d?.[3]||/20\d\d/.exec(d?t.slice(d.index,d.index+90):'')?.[0];if(!o.pb95||!o.on||m<0||!y)return null;return {...o,since:Date.UTC(+y,m,+d[1])-H};
+}
+async function fuel(db,now){
+  const row=await db.prepare("SELECT v FROM meta WHERE k='paliwo'").first(),old=row?JSON.parse(row.v):null;if(old&&now-old.checked<(old.pb95?2*H:H/2))return old;
+  let best=null;
+  try{
+    const get=async u=>{const r=await fetch(u,{headers:{Accept:'text/html','Accept-Language':'pl'},cf:{cacheTtl:900}});if(!r.ok)throw Error('gov.pl '+r.status);return r.text()};
+    for(const l of fuelLinks(await get(GOV+'/web/energia/wiadomosci')).slice(0,4)){const p=fuelFrom(await get(GOV+l));if(p&&p.since<=now&&(!best||p.since>best.since))best={...p,url:GOV+l}}
+  }catch(e){console.error(e.message)}
+  const out={...(best||(old?.pb95?old:{})),checked:now};await db.prepare("INSERT INTO meta (k,v) VALUES ('paliwo',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(JSON.stringify(out)).run();return out;
+}
+
 /* ---------- panel moderacji ---------- */
 const PANEL=`<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Zgłoszenia</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.45 system-ui;margin:0 auto;max-width:640px;padding:20px 16px 60px}input,button{font:inherit;min-height:46px;border-radius:10px;border:1px solid #8a94a0;padding:0 14px}input{width:100%;box-sizing:border-box;margin:10px 0}button{cursor:pointer}article{border-top:1px solid #8a94a066;padding:14px 0}article div{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}a{color:inherit}small{opacity:.75;display:block}</style>
@@ -112,6 +134,7 @@ export default {async fetch(req,env){
       const {results}=await env.DB.prepare(`SELECT id,type,lon,lat,heading,t,until,yes,no FROM reports WHERE cell IN (${keys.map(()=>'?').join(',')}) AND until>? AND NOT (no>=2 AND no>yes) ORDER BY t DESC LIMIT 400`).bind(...keys,now).all();
       return send(200,{reports:results.map(({lon,lat,...r})=>({...r,ll:[lon,lat]}))},{'Cache-Control':'public, max-age=20'});
     }
+    if(req.method==='GET'&&path==='/paliwo'){const f=await fuel(env.DB,now);return f.pb95?send(200,f,{'Cache-Control':'public, max-age=1800'}):send(404,{error:'brak cen'})}
     const ride=path.match(/^\/j\/([0-9a-f]{32})$/);if(req.method==='GET'&&ride){const r=await rideGet(env.DB,salt,ride[1],now);return r?send(200,r):send(404,{error:'przejazd zakończony'})}
     if(req.method==='POST'&&path==='/j'){let b;try{b=JSON.parse((await req.text()).slice(0,1000))}catch(e){return send(400,{error:'złe dane'})}return send(...await rideSet(env.DB,salt,b,now,()=>allowed(env.DB,'jazda'+(req.headers.get('CF-Connecting-IP')||'?'),salt,now)))}
     if(req.method!=='POST')return send(404,{error:'nie ma takiego adresu'});
