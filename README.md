@@ -6,4 +6,17 @@ Przechowuje zgłoszenia kierowców (wypadek, kontrola, roboty itd.) i oddaje je 
 
 Po instalacji otwórz adres workera. Napis „Serwer zgłoszeń działa” oznacza, że adres można wpisać w `config.js` jako `services.reports`.
 
-Co zapisuje: rodzaj, miejsce i kierunek zgłoszenia, skrót identyfikatora urządzenia (jeden głos na osobę) i na godzinę skrót adresu IP (ochrona przed spamem). Zgłoszenia znikają dobę po wygaśnięciu.
+## Moderacja
+
+Panel jest pod adresem `/admin`. Działa dopiero po dodaniu w Cloudflare sekretu `ADMIN_KEY` (Settings → Variables and Secrets, typ Secret, co najmniej 12 znaków). Pozwala usunąć zgłoszenie i zablokować autora.
+
+Serwer sam:
+- skraca życie niepotwierdzonych robót, dziur i zamknięć,
+- ukrywa zgłoszenie po dwóch odrzuceniach, gdy przeważają nad potwierdzeniami,
+- wstrzymuje urządzenie po trzech odrzuconych zgłoszeniach, jeśli jest ich więcej niż potwierdzonych (pamięta 90 dni),
+- liczy jeden głos z urządzenia i jeden z sieci,
+- odrzuca zgłoszenia z miejsc zbyt odległych, by zdążyć dojechać.
+
+## Dane
+
+Rodzaj, miejsce i kierunek zgłoszenia, skrót identyfikatora urządzenia, skróty adresu IP (na godzinę do limitu, osobny przy zgłoszeniu do liczenia głosów). Zgłoszenia i głosy są usuwane dobę po wygaśnięciu, przy następnym nowym zgłoszeniu.

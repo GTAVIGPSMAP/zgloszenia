@@ -2,6 +2,7 @@
   "name": "zgloszenia",
   "main": "index.js",
   "compatibility_date": "2026-12-01",
+  "workers_dev": true,
   "vars": { "ORIGINS": "https://gtavigpsmap.github.io" },
   "d1_databases": [{ "binding": "DB", "database_name": "zgloszenia", "database_id": "6fa63447-8f28-42a8-a736-7566f3194976" }]
 }
