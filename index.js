@@ -88,6 +88,16 @@ async function fuel(db,now){
   const out={...(best||(old?.pb95?old:{})),checked:now};await db.prepare("INSERT INTO meta (k,v) VALUES ('paliwo',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(JSON.stringify(out)).run();return out;
 }
 
+/* ---------- zdjęcia z ulicy przy celu ---------- */
+// Mapillary; sekret MAPILLARY to darmowy klucz aplikacji. Bez niego funkcja jest wyłączona.
+export function photosFrom(j){
+  return (j?.data||[]).filter(p=>p.thumb_256_url&&p.thumb_1024_url&&/^\d+$/.test(p.id)&&(p.computed_geometry||p.geometry)?.coordinates).map(p=>({ll:(p.computed_geometry||p.geometry).coordinates.map(v=>+v.toFixed(6)),t:p.captured_at,angle:p.computed_compass_angle??p.compass_angle??null,pano:!!p.is_pano,thumb:p.thumb_256_url,full:p.thumb_1024_url,author:String(p.creator?.username||'autor').slice(0,40),link:'https://www.mapillary.com/app/?pKey='+p.id}));
+}
+async function photos(env,lon,lat){
+  const d=.0011,q=new URLSearchParams({access_token:env.MAPILLARY,fields:'id,thumb_256_url,thumb_1024_url,captured_at,compass_angle,computed_compass_angle,computed_geometry,geometry,is_pano,creator',bbox:[lon-d*1.5,lat-d,lon+d*1.5,lat+d].map(v=>v.toFixed(5)).join(),limit:'60'});
+  const r=await fetch('https://graph.mapillary.com/images?'+q,{cf:{cacheTtl:3600,cacheEverything:true}});if(!r.ok)throw Error('mapillary '+r.status);return photosFrom(await r.json());
+}
+
 /* ---------- panel moderacji ---------- */
 const PANEL=`<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Zgłoszenia</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.45 system-ui;margin:0 auto;max-width:640px;padding:20px 16px 60px}input,button{font:inherit;min-height:46px;border-radius:10px;border:1px solid #8a94a0;padding:0 14px}input{width:100%;box-sizing:border-box;margin:10px 0}button{cursor:pointer}article{border-top:1px solid #8a94a066;padding:14px 0}article div{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}a{color:inherit}small{opacity:.75;display:block}</style>
@@ -135,6 +145,8 @@ export default {async fetch(req,env){
       return send(200,{reports:results.map(({lon,lat,...r})=>({...r,ll:[lon,lat]}))},{'Cache-Control':'public, max-age=20'});
     }
     if(req.method==='GET'&&path==='/paliwo'){const f=await fuel(env.DB,now);return f.pb95?send(200,f,{'Cache-Control':'public, max-age=1800'}):send(404,{error:'brak cen'})}
+    const pic=req.method==='GET'&&/^\/zdjecia\/(\d{1,2}\.\d{4})\/(\d{1,2}\.\d{4})$/.exec(path);
+    if(pic){if(!env.MAPILLARY)return send(503,{error:'zdjęcia wyłączone'});const lon=+pic[1],lat=+pic[2];if(!(lon>14&&lon<24.3&&lat>48.9&&lat<55))return send(200,{photos:[]});return send(200,{photos:await photos(env,lon,lat)},{'Cache-Control':'public, max-age=3600'})}
     const ride=path.match(/^\/j\/([0-9a-f]{32})$/);if(req.method==='GET'&&ride){const r=await rideGet(env.DB,salt,ride[1],now);return r?send(200,r):send(404,{error:'przejazd zakończony'})}
     if(req.method==='POST'&&path==='/j'){let b;try{b=JSON.parse((await req.text()).slice(0,1000))}catch(e){return send(400,{error:'złe dane'})}return send(...await rideSet(env.DB,salt,b,now,()=>allowed(env.DB,'jazda'+(req.headers.get('CF-Connecting-IP')||'?'),salt,now)))}
     if(req.method!=='POST')return send(404,{error:'nie ma takiego adresu'});

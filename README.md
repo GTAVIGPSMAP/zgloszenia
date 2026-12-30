@@ -25,6 +25,10 @@ Kierowca może wysłać link do swojego przejazdu. Serwer trzyma tylko ostatnie 
 
 `GET /paliwo` oddaje ustawowe ceny maksymalne z komunikatów Ministerstwa Energii (gov.pl, CC BY-SA 4.0), sprawdzane co 2 godziny.
 
+## Zdjęcia z ulicy
+
+Działają po dodaniu sekretu `MAPILLARY` z kluczem ze strony https://www.mapillary.com/dashboard/developers (Client Token). Serwer dostaje współrzędne celu zaokrąglone do ok. 10 m i ich nie zapisuje.
+
 ## Dane
 
 Rodzaj, miejsce i kierunek zgłoszenia, skrót identyfikatora urządzenia, skróty adresu IP (na godzinę do limitu, osobny przy zgłoszeniu do liczenia głosów). Zgłoszenia i głosy są usuwane dobę po wygaśnięciu, przy następnym nowym zgłoszeniu.
